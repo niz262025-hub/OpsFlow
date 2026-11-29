@@ -129,7 +129,15 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
     origin, _, _, _ = _load_signing_config()
     headers = signed_headers(path, body)
     oidc = vercel_request_oidc.get()
-    if oidc:
+    automation_secret = (
+        os.getenv('MYOPS_CENTRAL_PREVIEW_BYPASS_SECRET')
+        if os.getenv('VERCEL_ENV') == 'preview'
+        and origin == 'https://southerndotcom-website-git-fix-stagi-3dae88-mohd-syaiful-nizam1.vercel.app'
+        else None
+    )
+    if automation_secret:
+        headers['x-vercel-protection-bypass'] = automation_secret
+    elif oidc:
         # The platform validates this short-lived identity against the target's
         # Trusted Sources. App-level Ed25519 authentication remains mandatory.
         if os.getenv('VERCEL_ENV') != 'preview' or not urlsplit(origin).hostname.endswith('.vercel.app'):
@@ -142,7 +150,7 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
         method="POST",
     )
     try:
-        send = opener or (build_opener(SameOriginRedirect(origin)).open if oidc else preview_opener(origin))
+        send = opener or (build_opener(SameOriginRedirect(origin)).open if automation_secret or oidc else preview_opener(origin))
         with send(request, timeout=20 if os.getenv('VERCEL_ENV') == 'preview' else 8) as response:
             payload = json.loads(response.read())
             if not isinstance(payload, dict):
