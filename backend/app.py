@@ -220,7 +220,19 @@ async def redeem(body: Ticket):
         'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'], 'p_token_hash': digest, **({'p_organization_id': bound_org} if bound_org else {})})
     if not context:
         if bound_org:
-            raise HTTPException(403, 'Organization workspace mapping required')
+            labels = central_profile(reply)
+            if (os.getenv('VERCEL_ENV') != 'preview'
+                or bound_org != os.getenv('OPSFLOW_UAT_PROVISION_ORGANIZATION_ID')
+                or not isinstance(reply.get('onboarding_profile'), dict)
+                or reply['onboarding_profile'].get('uat_workspace_provisioning') is not True
+                or not labels):
+                raise HTTPException(403, 'Organization workspace mapping required')
+            context = await run_in_threadpool(database, 'rpc/opsflow_provision_bound_uat', {
+                'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'],
+                'p_token_hash': digest, 'p_organization_id': bound_org, **labels})
+            if not context or context.get('organization_id') != bound_org:
+                raise HTTPException(403, 'Organization workspace mapping required')
+            return {'access_token': token, 'profile': context, 'onboarding_required': False}
         pending = await run_in_threadpool(database, 'rpc/opsflow_onboarding', {
             'p_action': 'prepare', 'p_token_hash': digest,
             'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id']})
