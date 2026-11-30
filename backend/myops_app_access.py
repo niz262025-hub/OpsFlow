@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -126,8 +127,15 @@ def preview_opener(origin):
 
 
 def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
-    origin, _, _, _ = _load_signing_config()
-    headers = signed_headers(path, body)
+    preview = os.getenv('VERCEL_ENV') == 'preview'
+    diagnostic_path = path if path in ('/api/app/redeem', '/api/app/entitlement') else 'other'
+    try:
+        origin, _, _, _ = _load_signing_config()
+        headers = signed_headers(path, body)
+    except MyopsAccessError:
+        if preview:
+            logging.getLogger(__name__).warning('opsflow_myops_transport %s signing_configuration', diagnostic_path)
+        raise
     oidc = vercel_request_oidc.get()
     automation_secret = (
         os.getenv('MYOPS_CENTRAL_PREVIEW_BYPASS_SECRET')
@@ -157,6 +165,8 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
                 raise MyopsAccessError("MYOPS returned an invalid response")
             return payload
     except HTTPError as error:
+        if preview:
+            logging.getLogger(__name__).warning('opsflow_myops_transport %s upstream_http %d', diagnostic_path, error.code)
         try:
             payload = json.loads(error.read())
         except (ValueError, OSError):
@@ -165,6 +175,8 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
             return payload if isinstance(payload, dict) else {"entitled": False, "session_active": False}
         raise MyopsAccessError("MYOPS access could not be verified") from error
     except (URLError, TimeoutError, OSError, ValueError) as error:
+        if preview:
+            logging.getLogger(__name__).warning('opsflow_myops_transport %s upstream_transport', diagnostic_path)
         raise MyopsAccessError("MYOPS access could not be verified") from error
 
 
