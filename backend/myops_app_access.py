@@ -132,9 +132,16 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
     try:
         origin, _, _, _ = _load_signing_config()
         headers = signed_headers(path, body)
-    except MyopsAccessError:
+    except MyopsAccessError as error:
         if preview:
-            logging.getLogger(__name__).warning('opsflow_myops_transport %s signing_configuration', diagnostic_path)
+            reason = {
+                "MYOPS app access is not configured": "missing_or_invalid_settings",
+                "MYOPS signing key is invalid": "invalid_pem",
+                "MYOPS signing key must be Ed25519": "wrong_key_type",
+            }.get(str(error), "other")
+            logging.getLogger(__name__).warning(
+                "opsflow_myops_transport %s signing_configuration %s", diagnostic_path, reason,
+            )
         raise
     oidc = vercel_request_oidc.get()
     automation_secret = (
