@@ -76,7 +76,13 @@ def _load_signing_config() -> tuple[str, str, str, Ed25519PrivateKey]:
     ):
         raise MyopsAccessError("MYOPS app access is not configured")
     try:
-        private_key = serialization.load_pem_private_key(private_pem.replace("\\n", "\n").encode(), password=None)
+        pem = private_pem
+        if os.getenv("VERCEL_ENV") == "preview":
+            pem = pem.strip()
+            if len(pem) > 1 and pem[0] in ('"', "'") and pem[-1] == pem[0]:
+                pem = pem[1:-1].strip()
+            pem = pem.replace("\\r\\n", "\n")
+        private_key = serialization.load_pem_private_key(pem.replace("\\n", "\n").encode(), password=None)
     except (TypeError, ValueError) as error:
         raise MyopsAccessError("MYOPS signing key is invalid") from error
     if not isinstance(private_key, Ed25519PrivateKey):
@@ -139,8 +145,14 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
                 "MYOPS signing key is invalid": "invalid_pem",
                 "MYOPS signing key must be Ed25519": "wrong_key_type",
             }.get(str(error), "other")
+            slot = os.getenv("MYOPS_KEY_VERSION", "current").strip()
+            if slot not in {"current", "next"}:
+                slot = "invalid"
+            variable = f"MYOPS_APP_PRIVATE_KEY_{slot.upper()}"
+            source = "slot" if slot != "invalid" and os.getenv(variable) else "fallback"
             logging.getLogger(__name__).warning(
-                "opsflow_myops_transport %s signing_configuration %s", diagnostic_path, reason,
+                "opsflow_myops_transport %s signing_configuration %s slot=%s source=%s",
+                diagnostic_path, reason, slot, source,
             )
         raise
     oidc = vercel_request_oidc.get()
