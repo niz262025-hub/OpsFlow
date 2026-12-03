@@ -218,6 +218,8 @@ async def redeem(body: Ticket):
     # Identity is derived only from the verified central ticket, never client email.
     context = await run_in_threadpool(database, 'rpc/opsflow_open_organization_session' if bound_org else 'rpc/opsflow_open_session', {
         'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'], 'p_token_hash': digest, **({'p_organization_id': bound_org} if bound_org else {})})
+    if bound_org and context and context.get('organization_id') != bound_org:
+        raise HTTPException(403, 'Organization workspace mapping required')
     if not context:
         if bound_org:
             labels = central_profile(reply)
