@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -75,7 +76,13 @@ def _load_signing_config() -> tuple[str, str, str, Ed25519PrivateKey]:
     ):
         raise MyopsAccessError("MYOPS app access is not configured")
     try:
-        private_key = serialization.load_pem_private_key(private_pem.replace("\\n", "\n").encode(), password=None)
+        pem = private_pem
+        if os.getenv("VERCEL_ENV") == "preview":
+            pem = pem.strip()
+            if len(pem) > 1 and pem[0] in ('"', "'") and pem[-1] == pem[0]:
+                pem = pem[1:-1].strip()
+            pem = pem.replace("\\r\\n", "\n")
+        private_key = serialization.load_pem_private_key(pem.replace("\\n", "\n").encode(), password=None)
     except (TypeError, ValueError) as error:
         raise MyopsAccessError("MYOPS signing key is invalid") from error
     if not isinstance(private_key, Ed25519PrivateKey):
@@ -126,10 +133,38 @@ def preview_opener(origin):
 
 
 def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
-    origin, _, _, _ = _load_signing_config()
-    headers = signed_headers(path, body)
+    preview = os.getenv('VERCEL_ENV') == 'preview'
+    diagnostic_path = path if path in ('/api/app/redeem', '/api/app/entitlement') else 'other'
+    try:
+        origin, _, _, _ = _load_signing_config()
+        headers = signed_headers(path, body)
+    except MyopsAccessError as error:
+        if preview:
+            reason = {
+                "MYOPS app access is not configured": "missing_or_invalid_settings",
+                "MYOPS signing key is invalid": "invalid_pem",
+                "MYOPS signing key must be Ed25519": "wrong_key_type",
+            }.get(str(error), "other")
+            slot = os.getenv("MYOPS_KEY_VERSION", "current").strip()
+            if slot not in {"current", "next"}:
+                slot = "invalid"
+            variable = f"MYOPS_APP_PRIVATE_KEY_{slot.upper()}"
+            source = "slot" if slot != "invalid" and os.getenv(variable) else "fallback"
+            logging.getLogger(__name__).warning(
+                "opsflow_myops_transport %s signing_configuration %s slot=%s source=%s",
+                diagnostic_path, reason, slot, source,
+            )
+        raise
     oidc = vercel_request_oidc.get()
-    if oidc:
+    automation_secret = (
+        os.getenv('MYOPS_CENTRAL_PREVIEW_BYPASS_SECRET')
+        if os.getenv('VERCEL_ENV') == 'preview'
+        and origin == 'https://southerndotcom-website-git-fix-stagi-3dae88-mohd-syaiful-nizam1.vercel.app'
+        else None
+    )
+    if automation_secret:
+        headers['x-vercel-protection-bypass'] = automation_secret
+    elif oidc:
         # The platform validates this short-lived identity against the target's
         # Trusted Sources. App-level Ed25519 authentication remains mandatory.
         if os.getenv('VERCEL_ENV') != 'preview' or not urlsplit(origin).hostname.endswith('.vercel.app'):
@@ -142,13 +177,15 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
         method="POST",
     )
     try:
-        send = opener or (build_opener(SameOriginRedirect(origin)).open if oidc else preview_opener(origin))
+        send = opener or (build_opener(SameOriginRedirect(origin)).open if automation_secret or oidc else preview_opener(origin))
         with send(request, timeout=20 if os.getenv('VERCEL_ENV') == 'preview' else 8) as response:
             payload = json.loads(response.read())
             if not isinstance(payload, dict):
                 raise MyopsAccessError("MYOPS returned an invalid response")
             return payload
     except HTTPError as error:
+        if preview:
+            logging.getLogger(__name__).warning('opsflow_myops_transport %s upstream_http %d', diagnostic_path, error.code)
         try:
             payload = json.loads(error.read())
         except (ValueError, OSError):
@@ -157,6 +194,8 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
             return payload if isinstance(payload, dict) else {"entitled": False, "session_active": False}
         raise MyopsAccessError("MYOPS access could not be verified") from error
     except (URLError, TimeoutError, OSError, ValueError) as error:
+        if preview:
+            logging.getLogger(__name__).warning('opsflow_myops_transport %s upstream_transport', diagnostic_path)
         raise MyopsAccessError("MYOPS access could not be verified") from error
 
 

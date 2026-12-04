@@ -31,6 +31,56 @@ class VercelApiTests(unittest.TestCase):
    self.assertEqual(self.client.post('/api/app-access/redeem',json={'ticket':'T'*43}).status_code,403)
   with patch.object(api,'call_myops',return_value={**reply,'product':'opsfinance'}):
    self.assertEqual(self.client.post('/api/app-access/redeem',json={'ticket':'T'*43}).status_code,403)
+ def test_bound_launch_requires_explicit_existing_organization_mapping(self):
+  org='00000000-0000-4000-8000-000000000002'
+  reply={'product':'opsflow','user_ref':'U'*43,'session_id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','organization_id':org}
+  with patch.dict(api.os.environ,{'VERCEL_ENV':'preview','OPSFLOW_ORGANIZATION_BOUND':'true'}), patch.object(api,'call_myops',return_value=reply), patch.object(api,'database',return_value=None) as db:
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,403)
+   self.assertEqual(db.call_args.args[0],'rpc/opsflow_open_organization_session')
+   self.assertEqual(db.call_args.args[1]['p_organization_id'],org)
+   self.assertEqual(db.call_count,1)
+ def test_bound_launch_rejects_wrong_mapping_result(self):
+  org='00000000-0000-4000-8000-000000000002'
+  other='00000000-0000-4000-8000-000000000003'
+  reply={'product':'opsflow','user_ref':'U'*43,'session_id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','organization_id':org}
+  with patch.dict(api.os.environ,{'VERCEL_ENV':'preview','OPSFLOW_ORGANIZATION_BOUND':'true'}), patch.object(api,'call_myops',return_value=reply), patch.object(api,'database',return_value={'organization_id':other}) as db:
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,403)
+   self.assertNotIn('access_token',result.json())
+   db.assert_called_once()
+ def test_production_bound_launch_reuses_mapping_without_uat_provisioning(self):
+  org='00000000-0000-4000-8000-000000000002'
+  reply={'product':'opsflow','user_ref':'U'*43,'session_id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','organization_id':org,
+         'onboarding_profile':{'uat_workspace_provisioning':True}}
+  env={'VERCEL_ENV':'production','OPSFLOW_ORGANIZATION_BOUND':'true','OPSFLOW_UAT_PROVISION_ORGANIZATION_ID':org}
+  with patch.dict(api.os.environ,env), patch.object(api,'call_myops',return_value=reply), patch.object(api,'database',return_value={'organization_id':org}) as db:
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,200)
+   self.assertEqual(db.call_args.args[0],'rpc/opsflow_open_organization_session')
+   db.reset_mock(return_value=True)
+   db.return_value=None
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,403)
+   db.assert_called_once()
+ def test_production_bound_launch_uses_customer_rpc_for_central_authorized_workspace(self):
+  org='00000000-0000-4000-8000-000000000002'
+  reply={'product':'opsflow','user_ref':'U'*43,'session_id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','organization_id':org,
+         'onboarding_profile':{'workspace_provisioning':True,'display_name':'Synthetic Owner','company_name':'Synthetic Workspace'}}
+  with patch.dict(api.os.environ,{'VERCEL_ENV':'production','OPSFLOW_ORGANIZATION_BOUND':'true'}), patch.object(api,'call_myops',return_value=reply), patch.object(api,'database',side_effect=[None,{'organization_id':org}]) as db:
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,200)
+   self.assertEqual(db.call_args.args[0],'rpc/opsflow_provision_bound_customer')
+   self.assertEqual(db.call_args.args[1]['p_organization_id'],org)
+ def test_bound_refresh_rejects_wrong_organization(self):
+  org='00000000-0000-4000-8000-000000000002'
+  other='00000000-0000-4000-8000-000000000003'
+  context={'session_id':'session','organization_id':org}
+  with patch.dict(api.os.environ,{'VERCEL_ENV':'preview','OPSFLOW_ORGANIZATION_BOUND':'true'}), patch.object(api,'access_context',return_value=context), patch.object(api,'call_myops',return_value={'entitled':True,'session_active':True,'organization_id':other}) as central,patch.object(api,'database') as db:
+   result=self.client.post('/api/app-access/refresh',headers={'Authorization':'Bearer '+'A'*64},json={})
+   self.assertEqual(result.status_code,403)
+   self.assertEqual(central.call_args.args[1]['organization_id'],org)
+   db.assert_not_called()
  def test_expired_local_session_not_forwarded_or_revived(self):
   with patch.object(api,'database',return_value=None),patch.object(api,'call_myops') as central:
    result=self.client.post('/api/app-access/refresh',headers={'Authorization':'Bearer '+'A'*64},json={'activity':True})
