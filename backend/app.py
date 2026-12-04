@@ -113,7 +113,7 @@ def close_access(digest):
 
 
 def organization_bound():
-    return os.getenv('VERCEL_ENV') == 'preview' and os.getenv('OPSFLOW_ORGANIZATION_BOUND') == 'true'
+    return os.getenv('VERCEL_ENV') in ('preview', 'production') and os.getenv('OPSFLOW_ORGANIZATION_BOUND') == 'true'
 
 
 def central_organization(context):
