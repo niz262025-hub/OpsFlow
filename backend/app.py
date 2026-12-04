@@ -223,13 +223,19 @@ async def redeem(body: Ticket):
     if not context:
         if bound_org:
             labels = central_profile(reply)
-            if (os.getenv('VERCEL_ENV') != 'preview'
+            profile = reply.get('onboarding_profile')
+            production_authorized = (os.getenv('VERCEL_ENV') == 'production'
+                and isinstance(profile, dict) and profile.get('workspace_provisioning') is True)
+            if not production_authorized and (os.getenv('VERCEL_ENV') != 'preview'
                 or bound_org != os.getenv('OPSFLOW_UAT_PROVISION_ORGANIZATION_ID')
                 or not isinstance(reply.get('onboarding_profile'), dict)
                 or reply['onboarding_profile'].get('uat_workspace_provisioning') is not True
                 or not labels):
                 raise HTTPException(403, 'Organization workspace mapping required')
-            context = await run_in_threadpool(database, 'rpc/opsflow_provision_bound_uat', {
+            if not labels:
+                raise HTTPException(403, 'Organization workspace mapping required')
+            rpc = 'rpc/opsflow_provision_bound_customer' if production_authorized else 'rpc/opsflow_provision_bound_uat'
+            context = await run_in_threadpool(database, rpc, {
                 'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'],
                 'p_token_hash': digest, 'p_organization_id': bound_org, **labels})
             if not context or context.get('organization_id') != bound_org:

@@ -63,6 +63,15 @@ class VercelApiTests(unittest.TestCase):
    result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
    self.assertEqual(result.status_code,403)
    db.assert_called_once()
+ def test_production_bound_launch_uses_customer_rpc_for_central_authorized_workspace(self):
+  org='00000000-0000-4000-8000-000000000002'
+  reply={'product':'opsflow','user_ref':'U'*43,'session_id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','organization_id':org,
+         'onboarding_profile':{'workspace_provisioning':True,'display_name':'Synthetic Owner','company_name':'Synthetic Workspace'}}
+  with patch.dict(api.os.environ,{'VERCEL_ENV':'production','OPSFLOW_ORGANIZATION_BOUND':'true'}), patch.object(api,'call_myops',return_value=reply), patch.object(api,'database',side_effect=[None,{'organization_id':org}]) as db:
+   result=self.client.post('/api/app-access/redeem',json={'ticket':'T'*43})
+   self.assertEqual(result.status_code,200)
+   self.assertEqual(db.call_args.args[0],'rpc/opsflow_provision_bound_customer')
+   self.assertEqual(db.call_args.args[1]['p_organization_id'],org)
  def test_bound_refresh_rejects_wrong_organization(self):
   org='00000000-0000-4000-8000-000000000002'
   other='00000000-0000-4000-8000-000000000003'
