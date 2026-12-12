@@ -56,6 +56,16 @@ def _load_signing_config() -> tuple[str, str, str, Ed25519PrivateKey]:
     app_id = os.getenv("MYOPS_APP_ID", "opsflow").strip()
     key_version = os.getenv("MYOPS_KEY_VERSION", "current").strip()
     private_pem = os.getenv(f"MYOPS_APP_PRIVATE_KEY_{key_version.upper()}") or os.getenv("MYOPS_APP_PRIVATE_KEY", "")
+    if key_version == "staging-extra":
+        if (
+            os.getenv("VERCEL_ENV") != "preview"
+            or os.getenv("OPSFLOW_ORGANIZATION_BOUND") != "true"
+            or app_id != "opsflow"
+            or origin.rstrip("/") != os.getenv("OPSFLOW_STAGING_EXTRA_CENTRAL_ORIGIN", "").rstrip("/")
+            or not re.fullmatch(r"https://[a-z0-9-]+\.vercel\.app/?", origin)
+        ):
+            raise MyopsAccessError("MYOPS app access is not configured")
+        private_pem = os.getenv("MYOPS_APP_PRIVATE_KEY_STAGING_EXTRA", "")
     parsed = urlsplit(origin)
     if os.getenv('VERCEL_ENV') == 'production' and (
         origin.rstrip('/') != 'https://www.myops.com.my'
@@ -71,7 +81,7 @@ def _load_signing_config() -> tuple[str, str, str, Ed25519PrivateKey]:
         or parsed.query
         or parsed.fragment
         or not APP_ID_RE.fullmatch(app_id)
-        or key_version not in {"current", "next"}
+        or key_version not in {"current", "next", "staging-extra"}
         or not private_pem
     ):
         raise MyopsAccessError("MYOPS app access is not configured")
@@ -146,9 +156,9 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
                 "MYOPS signing key must be Ed25519": "wrong_key_type",
             }.get(str(error), "other")
             slot = os.getenv("MYOPS_KEY_VERSION", "current").strip()
-            if slot not in {"current", "next"}:
+            if slot not in {"current", "next", "staging-extra"}:
                 slot = "invalid"
-            variable = f"MYOPS_APP_PRIVATE_KEY_{slot.upper()}"
+            variable = f"MYOPS_APP_PRIVATE_KEY_{slot.upper().replace('-', '_')}"
             source = "slot" if slot != "invalid" and os.getenv(variable) else "fallback"
             logging.getLogger(__name__).warning(
                 "opsflow_myops_transport %s signing_configuration %s slot=%s source=%s",
