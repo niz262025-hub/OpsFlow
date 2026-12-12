@@ -199,7 +199,7 @@ def call_myops(path: str, body: dict[str, Any], *, opener: Callable[..., Any] | 
         raise MyopsAccessError("MYOPS access could not be verified") from error
 
 
-def validate_redeem_response(payload: Any) -> dict[str, str]:
+def validate_redeem_response(payload: Any, *, organization_bound: bool = False) -> dict[str, str]:
     if not isinstance(payload, dict):
         raise MyopsAccessError("MYOPS returned an invalid launch response")
     session_id = payload.get("session_id")
@@ -212,7 +212,13 @@ def validate_redeem_response(payload: Any) -> dict[str, str]:
         or not USER_REF_RE.fullmatch(user_ref)
     ):
         raise MyopsAccessError("MYOPS launch is not authorized for OpsFlow")
-    return {"session_id": session_id, "user_ref": user_ref, "product": "opsflow"}
+    result = {"session_id": session_id, "user_ref": user_ref, "product": "opsflow"}
+    if organization_bound:
+        organization_id = payload.get("organization_id")
+        if not isinstance(organization_id, str) or not UUID_RE.fullmatch(organization_id):
+            raise MyopsAccessError("MYOPS organization is required")
+        result["organization_id"] = organization_id.lower()
+    return result
 
 
 def consume_trial_quota(session_id: str, feature: str, operation_id: str, *, send=None) -> dict[str, Any]:

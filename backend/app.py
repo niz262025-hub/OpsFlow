@@ -204,15 +204,10 @@ async def redeem(body: Ticket):
         raise HTTPException(400, 'Invalid MYOPS launch ticket')
     try:
         reply = await run_in_threadpool(call_myops, '/api/app/redeem', {'ticket': body.ticket})
-        redeemed = validate_redeem_response(reply)
+        redeemed = validate_redeem_response(reply, organization_bound=organization_bound())
     except MyopsAccessError:
         raise HTTPException(403, 'MYOPS launch could not be verified') from None
-    bound_org = None
-    if organization_bound():
-        try:
-            bound_org = str(UUID(reply['organization_id']))
-        except (KeyError, ValueError, TypeError, AttributeError):
-            raise HTTPException(403, 'Organization required') from None
+    bound_org = redeemed.get('organization_id')
     token = secrets.token_urlsafe(48)
     digest = hashlib.sha256(token.encode()).hexdigest()
     # Identity is derived only from the verified central ticket, never client email.
