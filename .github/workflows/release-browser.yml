@@ -1,6 +1,8 @@
 name: Release public browser checks
 on:
   pull_request:
+  push:
+    branches: ['work2a/v78-ci-opsflow-app']
 permissions:
   contents: read
 jobs:

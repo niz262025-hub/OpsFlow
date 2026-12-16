@@ -1,7 +1,7 @@
 name: Staging QA Gates
 on:
   push:
-    branches: [fix/staging-qa-gates-20261111]
+    branches: [fix/staging-qa-gates-20261111, 'work2a/v78-ci-opsflow-app']
   pull_request:
   workflow_dispatch:
 permissions:
