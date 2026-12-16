@@ -37,6 +37,26 @@ async def request_security_context(request: ApiRequest, call_next):
 
 
 STAGING_PROJECT_REF = 'ojamkplflqafedmxbdxb'
+STAFF_UAT_BRANCH = 'uat/opsflow-staging-extra-signing'
+
+
+def scoped_staff_uat():
+    return (os.getenv('VERCEL_ENV') == 'preview'
+        and os.getenv('VERCEL_GIT_COMMIT_REF') == STAFF_UAT_BRANCH
+        and os.getenv('OPSFLOW_ORGANIZATION_BOUND') == 'true'
+        and os.getenv('OPSFLOW_UAT_STAFF_PROVISIONING') == 'true'
+        and os.getenv('OPSFLOW_SUPABASE_URL', '').rstrip('/') == 'https://' + STAGING_PROJECT_REF + '.supabase.co'
+        and os.getenv('MYOPS_APP_ID') == 'opsflow')
+
+
+def staff_uat_admitted(reply, bound_org):
+    profile = reply.get('onboarding_profile')
+    return (scoped_staff_uat() and bool(bound_org)
+        and bound_org == os.getenv('OPSFLOW_UAT_PROVISION_ORGANIZATION_ID')
+        and reply.get('uat_workspace_role') == 'staff'
+        and isinstance(profile, dict)
+        and profile.get('uat_workspace_provisioning') is True
+        and central_profile(reply) is not None)
 
 
 def database_config():
@@ -176,10 +196,15 @@ def readiness():
 async def sso_readiness():
     if os.getenv('VERCEL_ENV') != 'preview':
         raise HTTPException(404, 'Not found')
+    probe = {'session_id': '00000000-0000-4000-8000-000000000001',
+             'product': 'opsflow', 'activity': False, 'sensitive': False}
+    if organization_bound():
+        try:
+            probe['organization_id'] = str(UUID(os.getenv('OPSFLOW_UAT_PROVISION_ORGANIZATION_ID', '')))
+        except ValueError:
+            raise HTTPException(503, 'Bound probe configuration unavailable') from None
     try:
-        result = await run_in_threadpool(call_myops, '/api/app/entitlement', {
-            'session_id': '00000000-0000-4000-8000-000000000001',
-            'product': 'opsflow', 'activity': False, 'sensitive': False})
+        result = await run_in_threadpool(call_myops, '/api/app/entitlement', probe)
     except MyopsAccessError as error:
         # Preview-only readiness diagnostics: expose a bounded category, never URLs,
         # credentials, signed payloads or raw exception messages.
@@ -210,6 +235,20 @@ async def redeem(body: Ticket):
     bound_org = redeemed.get('organization_id')
     token = secrets.token_urlsafe(48)
     digest = hashlib.sha256(token.encode()).hexdigest()
+    # The isolated staff preview must never enter legacy owner/admin onboarding,
+    # even when the broker returns no marker or a different organization.
+    if ((os.getenv('VERCEL_ENV') == 'preview' and os.getenv('VERCEL_GIT_COMMIT_REF') == STAFF_UAT_BRANCH)
+            or os.getenv('OPSFLOW_UAT_STAFF_PROVISIONING') == 'true'
+            or 'uat_workspace_role' in reply):
+        if not staff_uat_admitted(reply, bound_org):
+            raise HTTPException(403, 'Staff workspace authorization required')
+        context = await run_in_threadpool(database, 'rpc/opsflow_provision_bound_staff_uat', {
+            'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'],
+            'p_token_hash': digest, 'p_organization_id': bound_org,
+            'p_display_name': central_profile(reply)['p_display_name'], 'p_central_role': 'staff'})
+        if not context or context.get('organization_id') != bound_org or context.get('role') != 'cashier':
+            raise HTTPException(403, 'Staff workspace authorization required')
+        return {'access_token': token, 'profile': context, 'onboarding_required': False}
     # Identity is derived only from the verified central ticket, never client email.
     context = await run_in_threadpool(database, 'rpc/opsflow_open_organization_session' if bound_org else 'rpc/opsflow_open_session', {
         'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'], 'p_token_hash': digest, **({'p_organization_id': bound_org} if bound_org else {})})
@@ -221,16 +260,9 @@ async def redeem(body: Ticket):
             profile = reply.get('onboarding_profile')
             production_authorized = (os.getenv('VERCEL_ENV') == 'production'
                 and isinstance(profile, dict) and profile.get('workspace_provisioning') is True)
-            if not production_authorized and (os.getenv('VERCEL_ENV') != 'preview'
-                or bound_org != os.getenv('OPSFLOW_UAT_PROVISION_ORGANIZATION_ID')
-                or not isinstance(reply.get('onboarding_profile'), dict)
-                or reply['onboarding_profile'].get('uat_workspace_provisioning') is not True
-                or not labels):
+            if not production_authorized or not labels:
                 raise HTTPException(403, 'Organization workspace mapping required')
-            if not labels:
-                raise HTTPException(403, 'Organization workspace mapping required')
-            rpc = 'rpc/opsflow_provision_bound_customer' if production_authorized else 'rpc/opsflow_provision_bound_uat'
-            context = await run_in_threadpool(database, rpc, {
+            context = await run_in_threadpool(database, 'rpc/opsflow_provision_bound_customer', {
                 'p_user_ref': redeemed['user_ref'], 'p_session_id': redeemed['session_id'],
                 'p_token_hash': digest, 'p_organization_id': bound_org, **labels})
             if not context or context.get('organization_id') != bound_org:
