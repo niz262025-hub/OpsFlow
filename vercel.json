@@ -34,7 +34,8 @@
   "git": {
     "deploymentEnabled": {
       "main": false,
-      "feat/opsflow-vercel-migration": false
+      "feat/opsflow-vercel-migration": false,
+      "work2a/v78-ci-opsflow-app": false
     }
   }
 }
